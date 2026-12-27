@@ -1,5 +1,7 @@
 # Antigravity 模型代号实时监控（macOS）｜ Live Antigravity Model ID Monitor for macOS
 
+> 🌐 **中文 / English** · [Türkçe](README.tr.md)
+
 选了 Gemini 4 Neon（Extra），怎么知道这次调用记录的是普通 Neon、Neon-R，还是别的代号？把下方脚本粘贴到终端，每次出现新的生成记录时，就能看到会话编号、调用序号和模型代号。**普通 Neon 也会显示。**
 
 Which model ID did Antigravity record when you selected Gemini 4 Neon (Extra)? Paste the script into Terminal to see the session ID, record number, and model ID for each new generation, **including standard Neon calls**.
