@@ -39,7 +39,7 @@ Yellow and red entries trigger a macOS notification request. Each model ID can t
 ## 复制这段到终端 ｜ Paste this into Terminal
 
 ```sh
-/usr/bin/perl -MDBI -MDBD::SQLite -MPOSIX=strftime -MTime::HiRes=stat <<'PERL'
+/usr/bin/perl -MDBI -MDBD::SQLite -MPOSIX=strftime -MTime::HiRes=stat -MFile::Glob=:bsd_glob <<'PERL'
 use strict;
 use warnings;
 $|=1;
@@ -53,6 +53,7 @@ sub check_match {
   my $slug = lc($base // '');
   $slug =~ s/[^a-z0-9]+/-/g;
   $slug =~ s/^-+|-+\z//g;
+  return ('mismatch', '') if $slug eq '';
 
   my $tslug = lc($tier // '');
   $tslug =~ s/[^a-z0-9]+/-/g;
@@ -66,6 +67,9 @@ sub check_match {
   if ($slug =~ /^gemini-([a-z][a-z0-9-]*)\z/) {
     push @roots, "gemini-\\d+(?:-\\d+)?-\Q$1\E";
   }
+  elsif ($slug =~ /^(claude-[a-z]+)\z/) {
+    push @roots, "\Q$1\E-\\d+(?:-\\d+)*";
+  }
 
   for my $r (@roots) {
     return ('exact', '') if $mnorm =~ /^$r\z/;
@@ -75,28 +79,26 @@ sub check_match {
   for my $r (@roots) {
     if ($mnorm =~ /^$r-(.+)\z/) {
       my $ext = $1;
-      if ($tslug ne '') {
-        for my $tok (split /-/, $ext) {
-          if ($tok =~ /^(?:low|medium|high|xhigh)\z/ && $tok ne $tslug) {
-            return ('mismatch', '');
-          }
-        }
+      if ($ext =~ /^(?:r|s|trial)\z/ || ($tslug ne '' && $ext eq "tiered-$tslug")) {
+        return ('variant', "-$ext");
       }
-      return ('variant', "-$ext");
+      return ('mismatch', '');
     }
   }
 
   return ('mismatch', '');
 }
 
-my (%stamp, %last, %alert);
+my (%stamp, %last, %alert, %known_at_start, %seen_db);
 my $init = 1;
 
 print "🔍 正在初始化模型监控 / Initializing model monitor...\n";
 
 while (1) {
   for my $app (qw(antigravity antigravity-cli antigravity-ide)) {
-    for my $db (glob "$ENV{HOME}/.gemini/$app/conversations/*.db") {
+    for my $db (bsd_glob("$ENV{HOME}/.gemini/$app/conversations/*.db")) {
+      $known_at_start{$db} = 1 if $init;
+
       my ($id) = $db =~ m{/([^/]+)\.db$};
       my $sig = join ':', map {
         (stat($_))[1,7,9,10]
@@ -119,6 +121,9 @@ while (1) {
       next unless $rows;
       $stamp{$db} = $sig;
 
+      my $suppress = $init || (!$seen_db{$db} && $known_at_start{$db});
+      $seen_db{$db} = 1;
+
       for my $row (@$rows) {
         my ($idx, $b) = @$row;
         next unless defined $b;
@@ -138,7 +143,7 @@ while (1) {
           while ($p + 2 <= length($b) && substr($b, $p, 2) eq "\xa2\x01") {
             $p += 2;
             my $len = 0;
-            for my $s (0, 7, 14) {
+            for my $s (0, 7, 14, 21, 28) {
               last if $p >= length($b);
               my $x = ord substr($b, $p++, 1);
               $len += ($x & 127) << $s;
@@ -158,7 +163,7 @@ while (1) {
         my $old = $last{$key};
         $last{$key} = $val;
 
-        next if $init || (defined $old && $old eq $val);
+        next if $suppress || (defined $old && $old eq $val);
 
         my ($st, $extra) = check_match($label, $m);
         my $time = strftime("%H:%M:%S", localtime);
