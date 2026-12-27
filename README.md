@@ -21,10 +21,11 @@ Which model ID did Antigravity record when you selected Gemini 4 Neon (Extra)? P
 The sample below uses simulated data. Entries with the same session ID belong to one conversation. The number after `#` identifies a generation record. A conversation can have several records.
 
 ```text
-21:45:01 🟢 会话/Session 8c42fa21 #51 | gemini-4-neon | 未检测到 Krypton 代号 / No Krypton ID detected
-21:45:08 🟡 会话/Session 8c42fa21 #52 | gemini-4-neon-r | 发现其他代号，未检测到 Krypton / Other ID detected, no Krypton match
-21:45:15 🚨 会话/Session 91bc0234 #0 | gemini-4-krypton | 检测到 Krypton 代号 / Krypton ID detected
-21:45:20 ⚪ 会话/Session 91bc0234 #1 | 未知/Unknown | 缺少代号，暂时无法判断 / Model ID unavailable
+15:23:04  🟢 a82f840d | #19 | Gemini Helium (XHigh) | gemini-4-helium  [一致 / MATCH]
+15:23:04  🟡 4581de82 | #0 | Gemini Neon (XHigh) | gemini-4-neon-s  [附加后缀 / SUFFIX: -s]
+15:23:04  🚨 deadbeef | #99 | Gemini Neon (XHigh) -> gemini-4-krypton  名称不一致 / MISMATCH
+15:23:04  ⚪ deadbeef | #100 | Gemini Carbon (High)  (无内部代号 / NO CODE)
+15:23:04  ⚠️ deadbeef | #101 | (无面板名 / NO LABEL) -> gemini-4-krypton
 ```
 
 黄色和红色结果会请求 macOS 系统通知。同一代号 5 分钟内只弹一次，终端仍逐条显示。通知横幅受系统权限和专注模式影响。
@@ -42,71 +43,165 @@ Yellow and red entries trigger a macOS notification request. Each model ID can t
 use strict;
 use warnings;
 $|=1;
-my (%stamp,%last,%alert,%failed);
-my $init=1;
-print "正在读取历史记录… / Reading existing records…\n";
+
+sub check_match {
+  my ($label, $m) = @_;
+  return ('no_label', '') if $label eq '';
+  return ('no_code',  '') if $m eq '';
+
+  my ($base, $tier) = $label =~ /^(.*?)(?:\s*\(([^)]+)\))?\s*\z/;
+  my $slug = lc($base // '');
+  $slug =~ s/[^a-z0-9]+/-/g;
+  $slug =~ s/^-+|-+\z//g;
+
+  my $tslug = lc($tier // '');
+  $tslug =~ s/[^a-z0-9]+/-/g;
+  $tslug =~ s/^-+|-+\z//g;
+
+  my $mnorm = lc($m);
+  $mnorm =~ s/[^a-z0-9]+/-/g;
+  $mnorm =~ s/^-+|-+\z//g;
+
+  my @roots = ("\Q$slug\E");
+  if ($slug =~ /^gemini-([a-z][a-z0-9-]*)\z/) {
+    push @roots, "gemini-\\d+(?:-\\d+)?-\Q$1\E";
+  }
+
+  for my $r (@roots) {
+    return ('exact', '') if $mnorm =~ /^$r\z/;
+    return ('exact', '') if $tslug ne '' && $mnorm =~ /^$r-\Q$tslug\E\z/;
+  }
+
+  for my $r (@roots) {
+    if ($mnorm =~ /^$r-(.+)\z/) {
+      my $ext = $1;
+      if ($tslug ne '') {
+        for my $tok (split /-/, $ext) {
+          if ($tok =~ /^(?:low|medium|high|xhigh)\z/ && $tok ne $tslug) {
+            return ('mismatch', '');
+          }
+        }
+      }
+      return ('variant', "-$ext");
+    }
+  }
+
+  return ('mismatch', '');
+}
+
+my (%stamp, %last, %alert);
+my $init = 1;
+
+print "🔍 正在初始化模型监控 / Initializing model monitor...\n";
+
 while (1) {
   for my $app (qw(antigravity antigravity-cli antigravity-ide)) {
     for my $db (glob "$ENV{HOME}/.gemini/$app/conversations/*.db") {
-      my ($id)=$db=~m{/([^/]+)\.db$};
-      my $sig=join ':',map { (stat($_))[1,7,9,10] } grep {-e} ($db,"$db-wal");
-      next if ($stamp{$db}//'') eq $sig;
-      my $rows=eval {
-        my $dbh=DBI->connect("dbi:SQLite:dbname=$db","","",{
-          sqlite_open_flags=>1,RaiseError=>1,PrintError=>0
+      my ($id) = $db =~ m{/([^/]+)\.db$};
+      my $sig = join ':', map {
+        (stat($_))[1,7,9,10]
+      } grep { -e } ($db, "$db-wal");
+
+      next if ($stamp{$db} // '') eq $sig;
+
+      my $rows = eval {
+        my $dbh = DBI->connect("dbi:SQLite:dbname=$db", "", "", {
+          sqlite_open_flags => 1,
+          RaiseError        => 1,
+          PrintError        => 0
         });
-        $dbh->selectall_arrayref("SELECT idx,substr(data,-8192)
-          FROM gen_metadata ORDER BY idx")
+        $dbh->selectall_arrayref(
+          "SELECT idx, substr(data, -8192)
+           FROM gen_metadata ORDER BY idx"
+        );
       };
-      unless ($rows) {
-        warn "有会话暂时无法读取，稍后重试。 / Could not read a session. Retrying shortly.\n" unless $failed{$db}++;
-        next;
-      }
-      delete $failed{$db};
-      $stamp{$db}=$sig;
+
+      next unless $rows;
+      $stamp{$db} = $sig;
+
       for my $row (@$rows) {
-        my ($idx,$b)=@$row;
-        next unless $b=~/\xaa\x01.Gemini 4 (?:Neon|Krypton)[^\x00-\x1f]*\z/is;
-        my $m='';
-        while ($b=~/\x9a\x01([\x01-\x7f])/g) {
-          my $n=ord($1);
-          my $v=substr($b,pos($b),$n);
-          next unless $v=~/^[\w.:-]+\z/;
-          my $p=pos($b)+$n;
-          while (substr($b,$p,2) eq "\xa2\x01") {
-            $p+=2;
-            my $len=0;
-            for my $s (0,7,14) {
-              my $x=ord substr($b,$p++,1);
-              $len+=($x&127)<<$s;
-              last if $x<128;
-            }
-            $p+=$len;
-            last if $p>=length $b;
-          }
-          $m=$v if $p<length($b) && substr($b,$p,2) eq "\xaa\x01";
+        my ($idx, $b) = @$row;
+        next unless defined $b;
+
+        my $label = '';
+        if ($b =~ /\xaa\x01([\x01-\x7f])([^\x00-\x1f]*)\z/) {
+          $label = $2 if length($2) == ord($1);
         }
-        my $key="$db:$idx";
-        my $old=$last{$key};
-        $last{$key}=$m;
-        next if $init || (defined $old && $old eq $m);
-        my ($icon,$msg)=!$m ? ("⚪","缺少代号，暂时无法判断 / Model ID unavailable") :
-          $m=~/krypton/i ? ("🚨","检测到 Krypton 代号 / Krypton ID detected") :
-          $m eq 'gemini-4-neon' ? ("🟢","未检测到 Krypton 代号 / No Krypton ID detected") :
-          ("🟡","发现其他代号，未检测到 Krypton / Other ID detected, no Krypton match");
-        print strftime("%H:%M:%S",localtime)," $icon 会话/Session ",
-          substr($id,0,8)," #$idx | ",($m||"未知/Unknown")," | $msg\n";
-        next if !$m || $m eq 'gemini-4-neon';
-        next if time-($alert{$m}//0)<300;
-        $alert{$m}=time;
-        system 'osascript','-e','on run argv','-e',
-          'display notification (item 1 of argv) with title "Antigravity" sound name "Glass"',
-          '-e','end run','--',"$m · $msg";
+
+        my $m = '';
+        while ($b =~ /\x9a\x01([\x01-\x7f])/g) {
+          my $n = ord($1);
+          my $v = substr($b, pos($b), $n);
+          next unless length($v) == $n && $v =~ /^[\w.:-]+\z/;
+          my $p = pos($b) + $n;
+
+          while ($p + 2 <= length($b) && substr($b, $p, 2) eq "\xa2\x01") {
+            $p += 2;
+            my $len = 0;
+            for my $s (0, 7, 14) {
+              last if $p >= length($b);
+              my $x = ord substr($b, $p++, 1);
+              $len += ($x & 127) << $s;
+              last if $x < 128;
+            }
+            $p += $len;
+            last if $p >= length($b);
+          }
+
+          $m = $v if $p + 2 <= length($b) && substr($b, $p, 2) eq "\xaa\x01";
+        }
+
+        next unless $label ne '' || $m ne '';
+
+        my $key = "$db:$idx";
+        my $val = "$label|$m";
+        my $old = $last{$key};
+        $last{$key} = $val;
+
+        next if $init || (defined $old && $old eq $val);
+
+        my ($st, $extra) = check_match($label, $m);
+        my $time = strftime("%H:%M:%S", localtime);
+        my $sid  = substr($id, 0, 8);
+
+        if ($st eq 'mismatch') {
+          print "\033[1;31m$time  🚨 $sid | #$idx | $label -> $m \033[1;37;41m 名称不一致 / MISMATCH \033[0m\n";
+        }
+        elsif ($st eq 'variant') {
+          print "\033[33m$time  🟡 $sid | #$idx | $label | $m  [附加后缀 / SUFFIX: $extra]\033[0m\n";
+        }
+        elsif ($st eq 'no_code') {
+          print "\033[90m$time  ⚪ $sid | #$idx | $label  (无内部代号 / NO CODE)\033[0m\n";
+        }
+        elsif ($st eq 'no_label') {
+          print "\033[33m$time  ⚠️ $sid | #$idx | (无面板名 / NO LABEL) -> $m\033[0m\n";
+        }
+        else {
+          print "\033[32m$time  🟢 $sid | #$idx | $label | $m  [一致 / MATCH]\033[0m\n";
+        }
+
+        next unless $st eq 'mismatch';
+        my $akey = "$label|$m";
+        next if time - ($alert{$akey} // 0) < 300;
+        $alert{$akey} = time;
+
+        system 'osascript',
+          '-e', 'on run argv',
+          '-e', 'display notification (item 1 of argv) with title "Antigravity 模型提醒 / Model Alert" sound name "Glass"',
+          '-e', 'end run',
+          '--', "$label -> $m | 名称不一致 / MISMATCH";
       }
     }
   }
-  print "监控中，按 Ctrl+C 或关闭终端停止。 / Monitoring. Press Ctrl+C or close Terminal to stop.\n" if $init;
-  $init=0;
+
+  if ($init) {
+    print "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n";
+    print "监控已启动 / Monitor started (每 2 秒检测一次 / polling every 2s, Ctrl+C 停止 / stop)\n";
+    print "🟢 一致 / MATCH  |  🟡 附加后缀 / SUFFIX  |  🚨 不一致 / MISMATCH (弹窗通知 / Notify)\n";
+    print "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n";
+  }
+
+  $init = 0;
   sleep 2;
 }
 PERL
