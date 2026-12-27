@@ -1,5 +1,7 @@
 # Arena AI 是 Krypton 吗？｜ Is it Krypton?
 
+> 🌐 **中文 / English** · [Türkçe](README-arena.tr.md)
+
 在 Arena 对战页打开 Chrome 控制台（Mac 按 `⌘ Option J`，Windows 按 `Ctrl Shift J`），粘贴下面一段代码，回车检查一次。
 
 Open Chrome DevTools on the Arena battle page with `⌘ Option J` on Mac or `Ctrl Shift J` on Windows. Paste the code below and press Enter to check once.
